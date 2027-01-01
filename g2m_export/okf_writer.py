@@ -169,7 +169,9 @@ class OkfWriter:
         # 全件処理後に最終版で上書きする
         self._write_text(
             bundle_dir / "index.md",
-            self._index_document(repo_name, [], project_key, branch, commit, is_git_repo),
+            self._index_document(
+                repo_name, [], project_key, branch, commit, is_git_repo
+            ),
         )
 
         stop_bytes = (

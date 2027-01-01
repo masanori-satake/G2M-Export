@@ -669,9 +669,10 @@ class TestHeyDeerFindings:
                 raise SystemExit(1)
             return original_write(path, content)
 
-        with patch.object(
-            OkfWriter, "_write_text", staticmethod(fail_on_concept)
-        ), pytest.raises(SystemExit):
+        with (
+            patch.object(OkfWriter, "_write_text", staticmethod(fail_on_concept)),
+            pytest.raises(SystemExit),
+        ):
             OkfWriter(generated_at=GENERATED_AT).write(
                 bundle, src, [src / "a.txt"], repo_name="src"
             )
