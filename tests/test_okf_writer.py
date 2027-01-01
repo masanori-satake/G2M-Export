@@ -573,3 +573,6 @@ class TestHeyDeerFindings:
         )
         # 解釈できない形式は出典URLを出さない
         assert sanitize_remote_url("unknown://user:secret@host/repo") == ""
+        from g2m_export.git_utils import get_file_remote_url
+
+        assert get_file_remote_url("unknown://host/repo", "main", "a.py") == ""

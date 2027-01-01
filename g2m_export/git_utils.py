@@ -151,6 +151,9 @@ def get_file_remote_url(remote_url: str, branch: str, relative_path: str) -> str
         return ""
 
     base_url = sanitize_remote_url(remote_url)
+    if not base_url:
+        # 安全に解釈できないoriginでは出典URLを生成しない
+        return ""
     # 空白や # などを含むブランチ名・パスでもリンクが壊れないようエンコードする
     quoted_branch = quote(branch, safe="/")
     quoted_path = quote(relative_path, safe="/")
