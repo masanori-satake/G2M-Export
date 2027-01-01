@@ -128,12 +128,22 @@ def sanitize_remote_url(url: str) -> str:
     if scp_match:
         url = f"https://{scp_match.group(1)}/{scp_match.group(2)}"
 
-    parts = urlsplit(url)
-    if parts.scheme in ("http", "https", "ssh", "git") and parts.hostname:
-        host = parts.hostname
+    try:
+        parts = urlsplit(url)
+        hostname = parts.hostname
+        port = parts.port
+    except ValueError:
+        # 不正なポートや閉じていない角括弧など、解釈できないURLでは
+        # 出典URLを省略して処理を継続する
+        return ""
+    if parts.scheme in ("http", "https", "ssh", "git") and hostname:
+        host = hostname
+        if ":" in host:
+            # IPv6ホストは角括弧で囲まないと無効なURLになる
+            host = f"[{host}]"
         # SSH/git のポートはHTTPSのポートとは限らないため引き継がない
-        if parts.scheme in ("http", "https") and parts.port:
-            host = f"{host}:{parts.port}"
+        if parts.scheme in ("http", "https") and port:
+            host = f"{host}:{port}"
         scheme = parts.scheme if parts.scheme in ("http", "https") else "https"
         url = urlunsplit((scheme, host, parts.path, "", ""))
     elif "://" in url or "@" in url.split("/", 1)[0]:

@@ -576,3 +576,84 @@ class TestHeyDeerFindings:
         from g2m_export.git_utils import get_file_remote_url
 
         assert get_file_remote_url("unknown://host/repo", "main", "a.py") == ""
+
+    def test_bundle_named_source_dir_not_excluded_without_marker(
+        self, tmp_path, monkeypatch
+    ):
+        # 生成名パターンに一致するだけの通常ソースは除外しない
+        src = tmp_path / "src"
+        past_like = src / "output" / "【Dir】 src_okf_260101_000000"
+        past_like.mkdir(parents=True)
+        (past_like / "note.txt").write_text("keep me\n", encoding="utf-8")
+        (src / "a.txt").write_text("hello\n", encoding="utf-8")
+        monkeypatch.chdir(src)
+        self.run_cli([str(src), "--output-format", "okf", "--overwrite"])
+        bundle = src / "output" / "【Dir】 src_okf"
+        concept = (
+            bundle / "output" / "【Dir】 src_okf_260101_000000" / "note.txt.md"
+        )
+        assert concept.is_file()
+        assert "keep me" in concept.read_text(encoding="utf-8")
+
+    def test_cli_bundle_over_nonempty_source_dir_refused(self, tmp_path):
+        # index.md が無くても、既存非空ディレクトリ内のソースを上書きしない
+        src = tmp_path / "src"
+        (src / "sub").mkdir(parents=True)
+        (src / "sub" / "a.txt.md").write_text("# original\n", encoding="utf-8")
+        (src / "a.txt").write_text("hello\n", encoding="utf-8")
+        with pytest.raises(SystemExit):
+            self.run_cli(
+                [
+                    str(src),
+                    "--output-dir",
+                    str(src),
+                    "--output-format",
+                    "okf",
+                    "--output",
+                    "sub",
+                    "--overwrite",
+                ]
+            )
+        assert (src / "sub" / "a.txt.md").read_text(encoding="utf-8") == (
+            "# original\n"
+        )
+        assert not (src / "sub" / "index.md").exists()
+
+    def test_invalid_remote_url_omitted_not_crash(self):
+        from g2m_export.git_utils import get_file_remote_url, sanitize_remote_url
+
+        # 不正ポート・閉じていない角括弧でも例外にせず出典URLを省略する
+        assert sanitize_remote_url("https://github.com:99999/user/repo.git") == ""
+        assert sanitize_remote_url("https://[::1/user/repo.git") == ""
+        assert (
+            get_file_remote_url("https://github.com:99999/user/repo", "main", "a.py")
+            == ""
+        )
+
+    def test_ipv6_remote_url_keeps_brackets(self):
+        from g2m_export.git_utils import sanitize_remote_url
+
+        assert (
+            sanitize_remote_url(
+                "https://user:secret@[2001:db8::1]:8080/team/repo.git"
+            )
+            == "https://[2001:db8::1]:8080/team/repo"
+        )
+
+    def test_reserved_name_directory_bundle(self, tmp_path):
+        # 先頭ディレクトリが index.md / log.md でも束ルートと衝突しない
+        assert concept_relative_path(Path("index.md/a.txt")) == Path(
+            "index.md-2/a.txt.md"
+        )
+        assert concept_relative_path(Path("log.md/b.txt")) == Path("log.md-2/b.txt.md")
+        src = tmp_path / "src"
+        (src / "index.md").mkdir(parents=True)
+        (src / "index.md" / "a.txt").write_text("hello\n", encoding="utf-8")
+        bundle = tmp_path / "bundle"
+        OkfWriter(generated_at=GENERATED_AT).write(
+            bundle, src, [src / "index.md" / "a.txt"], repo_name="src"
+        )
+        assert (bundle / "index.md").is_file()
+        assert (bundle / "index.md-2" / "a.txt.md").is_file()
+        index = (bundle / "index.md").read_text(encoding="utf-8")
+        assert "index.md-2/a.txt.md" in index

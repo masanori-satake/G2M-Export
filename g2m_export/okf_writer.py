@@ -60,11 +60,18 @@ def concept_relative_path(relative_path: Path) -> Path:
     OKFの予約名 ``index.md`` / ``log.md`` とも衝突しない
     （``index.md`` -> ``index.md.md``）。拡張子なしの ``index`` / ``log`` は
     そのままだと予約名になるため、もう1つ ``.md`` を付ける
-    （``index`` -> ``index.md.md``）。
+    （``index`` -> ``index.md.md``）。先頭ディレクトリ自体が予約名
+    （``index.md/`` など）の場合は、束ルートの ``index.md`` ファイルと
+    衝突するため代替名にする（``index.md/a.txt`` ->
+    ``index.md-2/a.txt.md``）。
     """
     concept_name = relative_path.name + ".md"
     if concept_name.casefold() in ("index.md", "log.md"):
         concept_name += ".md"
+    parts = list(relative_path.parts)
+    if len(parts) > 1 and parts[0].casefold() in ("index.md", "log.md"):
+        parts[0] = f"{parts[0]}-2"
+        return Path(*parts[:-1], concept_name)
     return relative_path.with_name(concept_name)
 
 
