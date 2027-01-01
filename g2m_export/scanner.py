@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import fnmatch
 from collections.abc import Iterator
 from pathlib import Path
@@ -17,7 +19,7 @@ def is_binary(file_path: Path) -> bool:
             return False
     except UnicodeDecodeError:
         return True
-    except Exception:
+    except OSError:
         return True
 
 
@@ -44,7 +46,9 @@ def should_ignore(path: Path, root: Path, ignore_patterns: list[str]) -> bool:
 
 
 def scan_files(
-    root_dir: Path, ignore_patterns: list[str], binary_extensions: list[str] = None
+    root_dir: Path,
+    ignore_patterns: list[str],
+    binary_extensions: list[str] | None = None,
 ) -> Iterator[Path]:
     """指定されたディレクトリを再帰的に走査し、有効なテキストファイルのみを列挙する。"""
     if binary_extensions is None:
@@ -59,6 +63,7 @@ def scan_files(
             ):
                 continue
 
-            if not should_ignore(path, root_dir, ignore_patterns):
-                if not is_binary(path):
-                    yield path
+            if not should_ignore(path, root_dir, ignore_patterns) and not is_binary(
+                path
+            ):
+                yield path
