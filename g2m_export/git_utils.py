@@ -28,6 +28,9 @@ def get_remote_url(git_root: Path) -> str:
     )
     if match:
         url = match.group(1)
+        # Git設定では値を二重引用符で囲めるため、囲まれていれば外す
+        if len(url) >= 2 and url.startswith('"') and url.endswith('"'):
+            url = url[1:-1]
         return url
     return None
 
@@ -109,15 +112,21 @@ def _is_commit_hash(value: str) -> bool:
 def sanitize_remote_url(url: str) -> str:
     """SSH形式のURLをHTTPS形式に変換し、.gitサフィックスを削除する。
 
-    HTTPS URLに埋め込まれた認証情報（ユーザー情報）は、出力に残らないよう
-    除去する。ホスト名とHTTP(S)のポート番号は維持する。
+    HTTP(S) URLに埋め込まれた認証情報（ユーザー情報）は、出力に残らないよう
+    除去する。HTTP(S)のスキームとポート番号は維持し、SSH/git形式だけを
+    HTTPSに変換する。安全に解釈できないURLは空文字を返し、出典URLを
+    出力しない。
     """
     if not url:
         return ""
+    url = url.strip()
+    if len(url) >= 2 and url[0] == url[-1] and url[0] in ("'", '"'):
+        url = url[1:-1]
 
-    # SSH: git@github.com:user/repo.git -> https://github.com/user/repo
-    if url.startswith("git@"):
-        url = url.replace(":", "/").replace("git@", "https://")
+    # SCP形式: git@github.com:user/repo.git -> https://github.com/user/repo
+    scp_match = re.match(r"^[^/@:]+@([^/:]+):(.+)$", url)
+    if scp_match:
+        url = f"https://{scp_match.group(1)}/{scp_match.group(2)}"
 
     parts = urlsplit(url)
     if parts.scheme in ("http", "https", "ssh", "git") and parts.hostname:
@@ -125,7 +134,11 @@ def sanitize_remote_url(url: str) -> str:
         # SSH/git のポートはHTTPSのポートとは限らないため引き継がない
         if parts.scheme in ("http", "https") and parts.port:
             host = f"{host}:{parts.port}"
-        url = urlunsplit(("https", host, parts.path, "", ""))
+        scheme = parts.scheme if parts.scheme in ("http", "https") else "https"
+        url = urlunsplit((scheme, host, parts.path, "", ""))
+    elif "://" in url or "@" in url.split("/", 1)[0]:
+        # 認証情報を安全に除去できるか分からない形式は出力しない
+        return ""
 
     url = url.removesuffix(".git")
 

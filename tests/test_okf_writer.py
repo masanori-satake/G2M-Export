@@ -519,3 +519,57 @@ class TestHeyDeerFindings:
         )
         assert b"\r\n" not in (bundle / "a.txt.md").read_bytes()
         assert b"\r\n" not in (bundle / "index.md").read_bytes()
+
+    def test_symlink_to_outside_does_not_crash(self, tmp_path):
+        src = tmp_path / "src"
+        src.mkdir()
+        outside = tmp_path / "LICENSE"
+        outside.write_text("license\n", encoding="utf-8")
+        try:
+            (src / "LICENSE").symlink_to(outside)
+        except OSError:
+            pytest.skip("シンボリックリンクを作成できない環境")
+        output_dir = tmp_path / "output"
+        self.run_cli(
+            [
+                str(src),
+                "--output-dir",
+                str(output_dir),
+                "--output-format",
+                "okf",
+                "--overwrite",
+            ]
+        )
+        assert (output_dir / "【Dir】 src_okf" / "LICENSE.md").is_file()
+
+    def test_http_origin_scheme_preserved(self):
+        from g2m_export.git_utils import sanitize_remote_url
+
+        assert (
+            sanitize_remote_url("http://git.example.org:8080/team/repo.git")
+            == "http://git.example.org:8080/team/repo"
+        )
+        assert (
+            sanitize_remote_url("http://user:secret@git.example.org/team/repo.git")
+            == "http://git.example.org/team/repo"
+        )
+
+    def test_quoted_origin_credentials_removed(self, tmp_path):
+        from g2m_export.git_utils import get_remote_url, sanitize_remote_url
+
+        git_dir = tmp_path / ".git"
+        git_dir.mkdir()
+        (git_dir / "config").write_text(
+            '[remote "origin"]\n'
+            '\turl = "https://user:secret@github.com/user/repo.git"\n',
+            encoding="utf-8",
+        )
+        url = get_remote_url(tmp_path)
+        assert sanitize_remote_url(url) == "https://github.com/user/repo"
+        # 引用符付きのまま渡されても除去できる
+        assert (
+            sanitize_remote_url('"https://user:secret@github.com/user/repo.git"')
+            == "https://github.com/user/repo"
+        )
+        # 解釈できない形式は出典URLを出さない
+        assert sanitize_remote_url("unknown://user:secret@host/repo") == ""

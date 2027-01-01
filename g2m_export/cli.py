@@ -125,10 +125,14 @@ def _exclude_generated_bundles(
 
     kept = []
     for file_path in files:
-        # スキャン対象直下からファイルの親までの各階層がバンドルか確認する
-        relative = file_path.resolve().relative_to(src_dir)
+        # スキャン対象直下からファイルの親までの各階層がバンドルか確認する。
+        # シンボリックリンク先が対象外でも落ちないよう、相対化はリンクを
+        # 解決しないスキャン時のパスで行い、階層の比較だけ解決して行う
+        relative = file_path.relative_to(src_dir)
         ancestors = [
-            src_dir / parent for parent in relative.parents if str(parent) != "."
+            (src_dir / parent).resolve()
+            for parent in relative.parents
+            if str(parent) != "."
         ]
         if any(is_bundle_dir(ancestor) for ancestor in ancestors):
             continue
