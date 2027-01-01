@@ -653,3 +653,44 @@ class TestHeyDeerFindings:
         assert (bundle / "index.md-2" / "a.txt.md").is_file()
         index = (bundle / "index.md").read_text(encoding="utf-8")
         assert "index.md-2/a.txt.md" in index
+
+    def test_interrupted_bundle_has_marker_and_not_reingested(
+        self, tmp_path, monkeypatch
+    ):
+        # 概念文書の書き込みで中断しても index.md マーカーが先に残る
+        src = tmp_path / "src"
+        src.mkdir()
+        (src / "a.txt").write_text("hello\n", encoding="utf-8")
+        bundle = tmp_path / "bundle"
+        original_write = OkfWriter._write_text
+
+        def fail_on_concept(path, content):
+            if path.name == "a.txt.md":
+                raise SystemExit(1)
+            return original_write(path, content)
+
+        with patch.object(
+            OkfWriter, "_write_text", staticmethod(fail_on_concept)
+        ), pytest.raises(SystemExit):
+            OkfWriter(generated_at=GENERATED_AT).write(
+                bundle, src, [src / "a.txt"], repo_name="src"
+            )
+        marker = (bundle / "index.md").read_text(encoding="utf-8")
+        assert "okf_version:" in marker and "x-g2m-" in marker
+
+        # 中断したバンドルがスキャン対象内にあっても再収録されない
+        src2 = tmp_path / "src2"
+        interrupted = src2 / "output" / "【Dir】 src2_okf_260101_000000"
+        interrupted.mkdir(parents=True)
+        (interrupted / "index.md").write_text(marker, encoding="utf-8")
+        (interrupted / "a.txt.md").write_text("# concept\n", encoding="utf-8")
+        (src2 / "a.txt").write_text("hello\n", encoding="utf-8")
+        monkeypatch.chdir(src2)
+        self.run_cli([str(src2), "--output-format", "okf", "--overwrite"])
+        new_bundle = src2 / "output" / "【Dir】 src2_okf"
+        concepts = sorted(
+            p.relative_to(new_bundle).as_posix()
+            for p in new_bundle.rglob("*")
+            if p.is_file()
+        )
+        assert concepts == ["a.txt.md", "index.md"]

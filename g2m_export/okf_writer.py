@@ -163,6 +163,14 @@ class OkfWriter:
         self.truncated = False
         generated_at = self._generated_at or self._now_rfc3339()
         self._ensure_dir(bundle_dir)
+        # 概念文書より先に index.md（生成マーカー）を書く。途中で中断しても
+        # 生成済みバンドルとして判定でき、再実行時に概念文書がソースとして
+        # 再収録されたり、上書き再出力が拒否されたりしない。リンク一覧は
+        # 全件処理後に最終版で上書きする
+        self._write_text(
+            bundle_dir / "index.md",
+            self._index_document(repo_name, [], project_key, branch, commit, is_git_repo),
+        )
 
         stop_bytes = (
             self._stop_threshold_mb * 1024 * 1024
