@@ -13,9 +13,11 @@ graph TD
     CLI --> Scanner[Scanner / scanner.py]
     CLI --> GitUtils[Git Utils / git_utils.py]
     CLI --> MarkdownWriter[Markdown Writer / markdown_writer.py]
+    CLI --> OkfWriter[OKF Writer / okf_writer.py]
     Scanner --> FS[(ファイルシステム)]
     GitUtils --> GitDir[.git ディレクトリ]
     MarkdownWriter --> OutputFile[Markdown ファイル]
+    OkfWriter --> Bundle[OKF バンドル]
 ```
 
 ## クラス/モジュール構造
@@ -41,6 +43,11 @@ classDiagram
         +get_file_remote_url() ファイル単位のURL生成
         +parse_repo_info() リポジトリ名やプロジェクトキーの解析
     }
+    class OkfWriter {
+        +write() OKFバンドルの書き出し（index.md + 概念文書）
+        +format_concept_document() 概念文書の生成
+        +concept_relative_path() 概念文書の相対パス決定
+    }
     class MarkdownWriter {
         +generate_header() ヘッダーの生成
         +generate_file_section() ファイルごとのセクション生成
@@ -50,7 +57,9 @@ classDiagram
     CLI ..> Scanner
     CLI ..> GitUtils
     CLI ..> MarkdownWriter
+    CLI ..> OkfWriter
     MarkdownWriter ..> GitUtils
+    OkfWriter ..> GitUtils
 ```
 
 ## 処理シーケンス
@@ -63,7 +72,7 @@ sequenceDiagram
     User->>CLI: コマンド実行 (src_dir, options)
     CLI->>CLI: 設定の読み込み (g2m_config.yaml)
     CLI->>GitUtils: Gitルート、リモートURL、ブランチの取得
-    GitUtils-->>CLI: Git情報
+    GitUtils-->>CLI: Git情報（リモートURL、ブランチ、コミット）
     CLI->>Scanner: ファイルスキャン (ignore_patterns, binary_extensions)
     Scanner->>Scanner: 除外パターンとバイナリの判定
     Scanner-->>CLI: ファイルリスト
@@ -75,6 +84,18 @@ sequenceDiagram
     CLI->>MarkdownWriter: ファイル書き出し
     CLI->>User: 完了メッセージ
 ```
+
+## OKF v0.3 出力
+
+`--output-format okf`（設定 `output_format` でも可、既定は従来形式）では、
+`okf_writer.py` の `OkfWriter` が束ルート `index.md` とソースファイルごとの
+概念文書からなる OKF v0.3 バンドルを書き出します。対象ファイルの範囲は
+従来形式と同じ Scanner の判定結果を使い、概念文書のファイル名は相対パス
+構造の再現＋末尾 `.md` 付与（予約名 `index.md` / `log.md` と衝突しない）です。
+HEADのコミットハッシュは `git_utils.get_current_commit()` が `.git/HEAD` の
+参照先（loose ref / `packed-refs`）を直接読んで取得し、`git` バイナリには
+依存しません。項目ごとの対応表は [docs/okf-mapping.md](docs/okf-mapping.md)
+を参照してください。
 
 ## ファイルスキャン・アルゴリズム
 
@@ -118,6 +139,8 @@ python -m pytest tests/
 
 - `tests/test_git_utils.py`: Git情報の取得やURLパースのロジックをテストします。
 - `tests/test_scanner.py`: ファイルのフィルタリング、除外パターン、バイナリ判定をテストします。
+- `tests/test_cli_features.py`: 分割・全体上限・上書き制御などCLIの挙動をテストします。
+- `tests/test_okf_writer.py`: OKF v0.3 バンドル生成（フロントマター、予約名回避、全体上限）、CLI連携、コミット取得をテストします。
 
 ### カバレッジの確認 (任意)
 

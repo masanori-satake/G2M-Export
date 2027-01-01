@@ -50,6 +50,61 @@ def get_current_branch(git_root: Path) -> str:
     return content
 
 
+def get_current_commit(git_root: Path) -> str:
+    """gitコマンドを使用せずに .git 配下から HEAD のコミットハッシュを取得する。
+
+    デタッチドHEADでは .git/HEAD に直接書かれたハッシュを、通常時は
+    HEAD の参照先（.git/refs/... の loose ref、無ければ .git/packed-refs）
+    を読む。取得できない場合は空文字を返す。
+    """
+    git_dir = git_root / ".git"
+    head_path = git_dir / "HEAD"
+    if not head_path.exists():
+        return ""
+
+    try:
+        content = head_path.read_text(encoding="utf-8", errors="ignore").strip()
+    except OSError:
+        return ""
+
+    if not content.startswith("ref: "):
+        # デタッチドHEAD状態ではコミットハッシュが直接書かれている
+        return content if _is_commit_hash(content) else ""
+
+    ref = content[len("ref: ") :].strip()
+    # 参照名が .git 配下を指していることだけを確認する（想定外の値は読まない）
+    if not ref.startswith("refs/") or ".." in ref.split("/"):
+        return ""
+
+    loose_ref_path = git_dir / ref
+    if loose_ref_path.exists():
+        try:
+            value = loose_ref_path.read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            return ""
+        return value if _is_commit_hash(value) else ""
+
+    packed_refs_path = git_dir / "packed-refs"
+    if packed_refs_path.exists():
+        try:
+            lines = packed_refs_path.read_text(
+                encoding="utf-8", errors="ignore"
+            ).splitlines()
+        except OSError:
+            return ""
+        for line in lines:
+            # 形式: "<ハッシュ> <参照名>"（# はコメント、^ はpeeled行）
+            parts = line.split()
+            if len(parts) == 2 and parts[1] == ref and _is_commit_hash(parts[0]):
+                return parts[0]
+    return ""
+
+
+def _is_commit_hash(value: str) -> bool:
+    """文字列がコミットハッシュ（SHA-1 40桁またはSHA-256 64桁の16進数）か判定する。"""
+    return bool(re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", value))
+
+
 def sanitize_remote_url(url: str) -> str:
     """SSH形式のURLをHTTPS形式に変換し、.gitサフィックスを削除する。"""
     if not url:

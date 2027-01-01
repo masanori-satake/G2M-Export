@@ -10,6 +10,7 @@
 - 設定ファイル (`g2m_config.yaml`) による柔軟な除外設定 (`ignore_patterns`)
 - ディレクトリ深さに応じた見出しレベル (`#`, `##`, ...) の動的変更
 - バイナリファイルの自動判定と除外
+- Open Knowledge Format (OKF) v0.3 バンドル形式での出力（`--output-format okf`、既定は従来の1ファイル統合形式）
 
 ## セットアップ
 
@@ -66,6 +67,12 @@ python -m g2m_export.cli . --output my_repo.md
 python -m g2m_export.cli . --overwrite
 ```
 
+OKF v0.3 バンドル形式で実行（後述）:
+
+```bash
+python -m g2m_export.cli . --output-format okf
+```
+
 ## パラメータ
 
 - `src_dir`: スキャン対象のディレクトリ (既定: カレントディレクトリ)
@@ -76,6 +83,7 @@ python -m g2m_export.cli . --overwrite
 - `--stop-threshold-mb`: 実行全体での処理合計サイズ上限(MB) (既定: 950.0)
 - `--overwrite`: 同名ファイルが存在する場合に上書きします（指定しない場合はSuffixが付与されます）。
 - `--no-overwrite`: 同名ファイルが存在する場合に上書きせず、エラーとします（既定）。
+- `--output-format`: 出力形式。`markdown`（従来の1ファイル統合形式、既定）または `okf`（OKF v0.3 バンドル形式）。設定ファイルの `output_format` でも指定できます。
 
 ## デフォルトの出力ファイル名
 
@@ -94,10 +102,34 @@ python -m g2m_export.cli . --overwrite
 
 `--output` でパスを明示的に指定した場合は、上書き設定に関わらず Suffix は付与されません。この場合、同名ファイルが存在し上書き設定が OFF であればエラーとなります。
 
+## OKF v0.3 バンドル形式
+
+`--output-format okf`（または設定ファイルの `output_format: "okf"`）を指定すると、
+[Open Knowledge Format (OKF) v0.3](https://raw.githubusercontent.com/open-knowledge-format/open-knowledge-format/main/SPEC.md)
+のバンドル形式で出力します。出力先ディレクトリ配下に専用サブディレクトリを作り、そこを束ルートとします。
+
+```text
+output/
+└── 【Repo】 <リポジトリ名>_okf/   ← 束ルート
+    ├── index.md                   ← バンドルメタデータ（okf_version: "0.3"）+ 概念文書への相対リンク
+    ├── README.md.md               ← 元が README.md の概念文書
+    └── src/
+        └── main.py.md             ← 元が src/main.py の概念文書
+```
+
+概念文書はソースファイルごとに1ファイルで、相対パス構造を再現し、ファイル名の末尾に `.md` を付けます
+（元の `index.md` は `index.md.md` となり、OKFの予約名 `index.md` と衝突しません）。
+フロントマターには `type: Source File`、`title`（相対パス）、`resource`（元ファイルのリモートWeb URL、
+取得できない場合は省略）、`sources`、`generated` と、`x-g2m-repository` / `x-g2m-branch` /
+`x-g2m-commit` / `x-g2m-path` などの拡張キーを書きます。
+対象ファイルの範囲（除外・バイナリ判定）は従来形式と同じです。
+`--max-mb` は概念文書を分割しないため適用せず、`--stop-threshold-mb` は累計上限として適用します。
+項目ごとの対応は [docs/okf-mapping.md](docs/okf-mapping.md) を参照してください。
+
 ## サイズ制限の挙動
 
 - **1ファイルあたりの制限 (--max-mb)**: 出力される1ファイルあたりのサイズがこの値（既定 95.0MB）を超えないように制御します。超える場合は新しいファイルに分割されます。
-- **実行全体の制限 (--stop-threshold-mb)**: 全出力ファイルの合計サイズがこの値（既定 950.0MB）を超える見込みになった時点で、スキャンと出力を停止し、処理を終了します。
+- **実行全体の制限 (--stop-threshold-mb)**: 全出力ファイルの合計サイズがこの値（既定 950.0MB）を超える見込みになった時点で、スキャンと出力を停止し、処理を終了します。OKF形式でも概念文書の累計上限として適用されます（`--max-mb` はOKF形式では適用されません）。
 
 ## 開発者向け
 

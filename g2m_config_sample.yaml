@@ -1,3 +1,8 @@
+# 出力形式 (markdown / okf)
+# markdown: 従来の1ファイル統合形式 (既定)
+# okf: Open Knowledge Format (OKF) v0.3 バンドル形式 (index.md + ファイルごとに1ファイル)
+# output_format: "markdown"
+
 # 既存の出力ファイルを上書きするかどうか (true/false)
 # false の場合はファイル名に年月日時分秒のSuffixが付与されます
 overwrite: false

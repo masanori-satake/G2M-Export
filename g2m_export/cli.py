@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import argparse
 import sys
 from datetime import datetime
@@ -7,6 +9,7 @@ import yaml
 
 from .git_utils import (
     get_current_branch,
+    get_current_commit,
     get_git_root,
     get_remote_url,
     parse_repo_info,
@@ -16,7 +19,11 @@ from .markdown_writer import (
     generate_header,
     write_to_file,
 )
+from .okf_writer import OkfWriter
 from .scanner import scan_files
+
+# 有効な出力形式（markdown: 従来の1ファイル統合形式、okf: OKF v0.3 バンドル形式）
+_VALID_OUTPUT_FORMATS = {"markdown", "okf"}
 
 
 def load_config(config_path: Path) -> dict:
@@ -43,6 +50,100 @@ def load_config(config_path: Path) -> dict:
     return {}
 
 
+def resolve_output_format(config: dict, cli_value: str | None) -> str:
+    """出力形式を解決する。優先順位はコマンドライン引数 > 設定ファイル > 既定。
+
+    設定ファイルの値が不正な場合は、現象・対処方法・原因を示して終了する。
+    """
+    if cli_value is not None:
+        return cli_value
+    value = str(config.get("output_format", "markdown")).strip().lower()
+    if value not in _VALID_OUTPUT_FORMATS:
+        print(
+            "出力形式の指定が不正です（現象）。"
+            "--output-format オプションまたは設定ファイルの output_format に"
+            " markdown / okf のいずれかを指定してください（対処方法）。"
+            f"詳細: output_format={value!r}（原因）"
+        )
+        sys.exit(1)
+    return value
+
+
+def export_okf_bundle(
+    src_dir: Path,
+    output_dir: Path,
+    output_arg: str | None,
+    base_name: str,
+    repo_name: str,
+    project_key: str,
+    branch: str,
+    commit: str,
+    remote_url: str,
+    is_git_repo: bool,
+    overwrite: bool,
+    stop_threshold_mb: float,
+    ignore_patterns: list,
+    binary_extensions: list,
+) -> None:
+    """OKF v0.3 バンドル形式でエクスポートする。
+
+    束ルートは、--output 指定時はそのパス（末尾の .md は取り除く）、
+    未指定時は出力先ディレクトリ配下の ``<自動生成名>_okf/`` とする。
+    上書き不許可時の扱いは従来形式に合わせ、明示指定で既存ならエラー、
+    自動生成名ならタイムスタンプSuffix付きの別バンドルにする。
+    """
+    if output_arg:
+        bundle_dir = Path(output_arg)
+        if bundle_dir.suffix == ".md":
+            bundle_dir = bundle_dir.with_suffix("")
+        if not bundle_dir.is_absolute():
+            bundle_dir = output_dir / bundle_dir
+        if not overwrite and bundle_dir.exists():
+            print(
+                "出力先が既に存在します（現象）。"
+                "既存のディレクトリを移動するか、--overwrite オプションを"
+                f"指定してください（対処方法）。詳細: {bundle_dir} が既に"
+                "存在します（原因）"
+            )
+            sys.exit(1)
+    else:
+        if overwrite:
+            bundle_dir = output_dir / f"{base_name}_okf"
+        else:
+            suffix = datetime.now().strftime("_%y%m%d_%H%M%S")
+            bundle_dir = output_dir / f"{base_name}_okf{suffix}"
+            counter = 2
+            while bundle_dir.exists():
+                bundle_dir = output_dir / f"{base_name}_okf{suffix}_{counter}"
+                counter += 1
+
+    print(f"{src_dir} をスキャン中...")
+    files = sorted(scan_files(src_dir, ignore_patterns, binary_extensions))
+    print(f"{len(files)} 個のファイルが見つかりました。")
+
+    writer = OkfWriter(stop_threshold_mb=stop_threshold_mb)
+    written = writer.write(
+        bundle_dir,
+        src_dir,
+        files,
+        repo_name=repo_name,
+        project_key=project_key or "",
+        branch=branch or "",
+        commit=commit,
+        remote_url=remote_url or "",
+        is_git_repo=is_git_repo,
+    )
+    if writer.truncated:
+        print(
+            f"全体サイズ制限 ({stop_threshold_mb} MB) を超えるため、"
+            "スキャンを中断します。"
+        )
+    print(
+        f"{bundle_dir} に OKF v0.3 バンドルとしてエクスポートされました。"
+        f" (概念文書 {writer.exported_count} 件、index.md 含む全 {len(written)} 件)"
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="G2M-Export: Gitリポジトリを単一のMarkdownファイルにエクスポートします。"
@@ -58,6 +159,13 @@ def main():
     )
     parser.add_argument("--output", help="出力するMarkdownファイルのパス")
     parser.add_argument("--output-dir", help="出力先のディレクトリ")
+    parser.add_argument(
+        "--output-format",
+        choices=sorted(_VALID_OUTPUT_FORMATS),
+        default=None,
+        help="出力形式 (markdown: 従来の1ファイル統合形式 (既定), "
+        "okf: OKF v0.3 バンドル形式)",
+    )
     parser.add_argument(
         "--overwrite",
         action="store_true",
@@ -117,12 +225,48 @@ def main():
         # 出力ディレクトリが相対パスで指定された場合、カレントディレクトリを基準に解決する
         output_dir = Path.cwd() / output_dir
 
+    output_format = resolve_output_format(config, args.output_format)
+
     git_root = get_git_root(src_dir)
     remote_url = ""
     branch = ""
+    commit = ""
     if git_root:
         remote_url = get_remote_url(git_root)
         branch = get_current_branch(git_root)
+        commit = get_current_commit(git_root)
+
+    # 自動生成名の材料（従来形式のファイル名とOKF形式のバンドル名で共用する）
+    if git_root:
+        proj_key, repo_name = parse_repo_info(remote_url)
+        if not repo_name:
+            repo_name = git_root.name
+        if proj_key:
+            base_name = f"【Repo】 {proj_key}_{repo_name}"
+        else:
+            base_name = f"【Repo】 {repo_name}"
+    else:
+        proj_key, repo_name = None, src_dir.name
+        base_name = f"【Dir】 {src_dir.name}"
+
+    if output_format == "okf":
+        export_okf_bundle(
+            src_dir=src_dir,
+            output_dir=output_dir,
+            output_arg=args.output,
+            base_name=base_name,
+            repo_name=repo_name,
+            project_key=proj_key,
+            branch=branch,
+            commit=commit,
+            remote_url=remote_url,
+            is_git_repo=git_root is not None,
+            overwrite=overwrite,
+            stop_threshold_mb=stop_threshold_mb,
+            ignore_patterns=ignore_patterns,
+            binary_extensions=binary_extensions,
+        )
+        return
 
     if args.output:
         output_path_base = Path(args.output)
@@ -130,18 +274,6 @@ def main():
             output_path_base = output_dir / output_path_base
     else:
         # 出力先が指定されていない場合、Gitリポジトリ名やディレクトリ名に基づいたファイル名を自動生成する
-        if git_root:
-            proj_key, repo_name = parse_repo_info(remote_url)
-            if not repo_name:
-                repo_name = git_root.name
-
-            if proj_key:
-                base_name = f"【Repo】 {proj_key}_{repo_name}"
-            else:
-                base_name = f"【Repo】 {repo_name}"
-        else:
-            base_name = f"【Dir】 {src_dir.name}"
-
         if not overwrite:
             # 実行時点のタイムスタンプを取得 (Suffix用)
             now = datetime.now()
