@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -69,6 +70,72 @@ def resolve_output_format(config: dict, cli_value: str | None) -> str:
     return value
 
 
+def _is_within(path: Path, other: Path) -> bool:
+    """path が other の配下（other 自身を除く）にあるか判定する。"""
+    try:
+        relative = path.relative_to(other)
+    except ValueError:
+        return False
+    return str(relative) != "."
+
+
+def _is_generated_bundle_dir(path: Path) -> bool:
+    """ディレクトリが G2M-Export の生成した OKF バンドルか判定する。
+
+    束ルート index.md のフロントマターに okf_version と x-g2m-* キーが
+    あることで見分ける。過去のバンドルを次回のスキャンで再収録しないため。
+    """
+    index_path = path / "index.md"
+    if not index_path.is_file():
+        return False
+    try:
+        head = index_path.read_text(encoding="utf-8", errors="ignore")[:4096]
+    except OSError:
+        return False
+    if not head.startswith("---\n"):
+        return False
+    frontmatter = head[4:].split("\n---", 1)[0]
+    return "okf_version:" in frontmatter and "x-g2m-" in frontmatter
+
+
+def _exclude_generated_bundles(
+    files: list, src_dir: Path, bundle_dir: Path, output_dir: Path, base_name: str
+) -> list:
+    """スキャン結果から今回・過去の OKF バンドル配下のファイルを除く。
+
+    出力先がスキャン対象の配下にある場合に、生成済みバンドルが次回実行で
+    再収録されて膨らむのを防ぐ。出力先ディレクトリに混在する通常の
+    ソースファイルは除外しない。
+    """
+    past_bundle_re = re.compile(re.escape(base_name) + r"_okf(_\d{6}_\d{6}(_\d+)?)?$")
+    output_resolved = output_dir.resolve()
+    bundle_cache: dict = {}
+
+    def is_bundle_dir(path: Path) -> bool:
+        if path not in bundle_cache:
+            bundle_cache[path] = (
+                path == bundle_dir
+                or (
+                    path.parent == output_resolved
+                    and past_bundle_re.match(path.name) is not None
+                )
+                or _is_generated_bundle_dir(path)
+            )
+        return bundle_cache[path]
+
+    kept = []
+    for file_path in files:
+        # スキャン対象直下からファイルの親までの各階層がバンドルか確認する
+        relative = file_path.resolve().relative_to(src_dir)
+        ancestors = [
+            src_dir / parent for parent in relative.parents if str(parent) != "."
+        ]
+        if any(is_bundle_dir(ancestor) for ancestor in ancestors):
+            continue
+        kept.append(file_path)
+    return kept
+
+
 def export_okf_bundle(
     src_dir: Path,
     output_dir: Path,
@@ -84,6 +151,7 @@ def export_okf_bundle(
     stop_threshold_mb: float,
     ignore_patterns: list,
     binary_extensions: list,
+    remote_path_prefix: str = "",
 ) -> None:
     """OKF v0.3 バンドル形式でエクスポートする。
 
@@ -117,8 +185,39 @@ def export_okf_bundle(
                 bundle_dir = output_dir / f"{base_name}_okf{suffix}_{counter}"
                 counter += 1
 
+    bundle_dir = bundle_dir.resolve()
+    # 束ルートがスキャン対象自身やその親だと元の index.md などを上書きして
+    # ソースを壊すため拒否する
+    if bundle_dir == src_dir or _is_within(src_dir, bundle_dir):
+        print(
+            "出力先の指定が不正です（現象）。"
+            "OKF形式の束ルートには、スキャン対象自身やその親ディレクトリは"
+            "指定できません。別の出力先を指定してください（対処方法）。"
+            f"詳細: 束ルート {bundle_dir} がスキャン対象 {src_dir} を含んでいます（原因）"
+        )
+        sys.exit(1)
+    # スキャン対象配下の既存ディレクトリを束ルートにする場合、生成済み
+    # バンドルでない index.md（元のソース）を上書きしないよう拒否する
+    if (
+        _is_within(bundle_dir, src_dir)
+        and (bundle_dir / "index.md").exists()
+        and not _is_generated_bundle_dir(bundle_dir)
+    ):
+        print(
+            "出力先の指定が不正です（現象）。"
+            "束ルートに指定したディレクトリには、生成済みバンドルではない"
+            " index.md があります。元のファイルを上書きしないよう、"
+            "別の出力先を指定してください（対処方法）。"
+            f"詳細: {bundle_dir / 'index.md'}（原因）"
+        )
+        sys.exit(1)
+
     print(f"{src_dir} をスキャン中...")
     files = sorted(scan_files(src_dir, ignore_patterns, binary_extensions))
+    # 今回・過去のバンドルが出力先配下にあっても再収録しない
+    files = _exclude_generated_bundles(
+        files, src_dir, bundle_dir, output_dir, base_name
+    )
     print(f"{len(files)} 個のファイルが見つかりました。")
 
     writer = OkfWriter(stop_threshold_mb=stop_threshold_mb)
@@ -132,6 +231,7 @@ def export_okf_bundle(
         commit=commit,
         remote_url=remote_url or "",
         is_git_repo=is_git_repo,
+        remote_path_prefix=remote_path_prefix,
     )
     if writer.truncated:
         print(
@@ -265,6 +365,11 @@ def main():
             stop_threshold_mb=stop_threshold_mb,
             ignore_patterns=ignore_patterns,
             binary_extensions=binary_extensions,
+            remote_path_prefix=(
+                src_dir.relative_to(git_root).as_posix()
+                if git_root and src_dir != git_root
+                else ""
+            ),
         )
         return
 

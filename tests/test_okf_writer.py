@@ -324,3 +324,198 @@ class TestCliOkf:
         )
         with pytest.raises(SystemExit):
             resolve_output_format({"output_format": "yaml"}, None)
+
+
+class TestHeyDeerFindings:
+    """PR #16 のレビュー指摘に対する回帰テスト。"""
+
+    def run_cli(self, args):
+        with patch.object(sys, "argv", ["g2m_export.cli"] + args):
+            main()
+
+    def test_extensionless_reserved_names(self):
+        assert concept_relative_path(Path("index")) == Path("index.md.md")
+        assert concept_relative_path(Path("log")) == Path("log.md.md")
+        assert concept_relative_path(Path("docs/index")) == Path("docs/index.md.md")
+
+    def test_extensionless_index_bundle(self, tmp_path):
+        src = tmp_path / "src"
+        src.mkdir()
+        (src / "index").write_text("top\n", encoding="utf-8")
+        bundle = tmp_path / "bundle"
+        OkfWriter(generated_at=GENERATED_AT).write(
+            bundle, src, [src / "index"], repo_name="src"
+        )
+        assert (bundle / "index.md.md").is_file()
+        index = (bundle / "index.md").read_text(encoding="utf-8")
+        assert "* [index](index.md.md)" in index
+
+    def test_numbered_candidate_does_not_overwrite(self, tmp_path):
+        src = tmp_path / "src"
+        src.mkdir()
+        files = []
+        for name in ("Foo.py", "foo.py", "foo.py-2"):
+            path = src / name
+            path.write_text(name + "\n", encoding="utf-8")
+            files.append(path)
+        if len(list(src.iterdir())) < 3:
+            pytest.skip("大文字小文字を区別しないファイルシステム")
+        bundle = tmp_path / "bundle"
+        writer = OkfWriter(generated_at=GENERATED_AT)
+        written = writer.write(bundle, src, files, repo_name="src")
+        concepts = written[1:]
+        assert len({str(p).casefold() for p in concepts}) == 3
+        bodies = {p.read_text(encoding="utf-8") for p in concepts}
+        assert any("Foo.py\n" in b for b in bodies)
+        assert any("foo.py\n" in b for b in bodies)
+        assert any("foo.py-2\n" in b for b in bodies)
+
+    def test_concept_name_vs_directory_collision(self, tmp_path):
+        src = tmp_path / "src"
+        (src / "foo.md").mkdir(parents=True)
+        (src / "foo").write_text("foo\n", encoding="utf-8")
+        (src / "foo.md" / "bar.py").write_text("bar\n", encoding="utf-8")
+        bundle = tmp_path / "bundle"
+        OkfWriter(generated_at=GENERATED_AT).write(
+            bundle,
+            src,
+            [src / "foo", src / "foo.md" / "bar.py"],
+            repo_name="src",
+        )
+        assert (bundle / "foo-2.md").is_file()
+        assert (bundle / "foo.md" / "bar.py.md").is_file()
+
+    def test_bundle_dir_must_not_be_src_dir(self, tmp_path):
+        src = tmp_path / "src"
+        src.mkdir()
+        (src / "index.md").write_text("# original\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="束ルート"):
+            OkfWriter(generated_at=GENERATED_AT).write(
+                src, src, [src / "index.md"], repo_name="src"
+            )
+        assert (src / "index.md").read_text(encoding="utf-8") == "# original\n"
+
+    def test_cli_bundle_dir_must_not_be_src_dir(self, tmp_path):
+        src = tmp_path / "src"
+        src.mkdir()
+        (src / "index.md").write_text("# original\n", encoding="utf-8")
+        with pytest.raises(SystemExit):
+            self.run_cli(
+                [
+                    str(src),
+                    "--output-dir",
+                    str(tmp_path),
+                    "--output-format",
+                    "okf",
+                    "--output",
+                    "src",
+                    "--overwrite",
+                ]
+            )
+        assert (src / "index.md").read_text(encoding="utf-8") == "# original\n"
+
+    def test_cli_bundle_over_source_index_refused(self, tmp_path):
+        src = tmp_path / "src"
+        (src / "sub").mkdir(parents=True)
+        (src / "sub" / "index.md").write_text("# original\n", encoding="utf-8")
+        (src / "a.txt").write_text("hello\n", encoding="utf-8")
+        with pytest.raises(SystemExit):
+            self.run_cli(
+                [
+                    str(src),
+                    "--output-dir",
+                    str(src),
+                    "--output-format",
+                    "okf",
+                    "--output",
+                    "sub",
+                    "--overwrite",
+                ]
+            )
+        assert (src / "sub" / "index.md").read_text(encoding="utf-8") == (
+            "# original\n"
+        )
+
+    def test_cli_previous_bundle_not_reingested(self, tmp_path, monkeypatch):
+        src = tmp_path / "src"
+        src.mkdir()
+        (src / "a.txt").write_text("hello\n", encoding="utf-8")
+        monkeypatch.chdir(src)
+        # 既定の出力先 output/ はスキャン対象配下。2回実行しても増えない
+        self.run_cli([str(src), "--output-format", "okf", "--overwrite"])
+        self.run_cli([str(src), "--output-format", "okf", "--overwrite"])
+        bundle = src / "output" / "【Dir】 src_okf"
+        concepts = sorted(
+            p.relative_to(bundle).as_posix() for p in bundle.rglob("*") if p.is_file()
+        )
+        assert concepts == ["a.txt.md", "index.md"]
+
+    def test_cli_timestamp_bundles_not_reingested(self, tmp_path, monkeypatch):
+        src = tmp_path / "src"
+        src.mkdir()
+        (src / "a.txt").write_text("hello\n", encoding="utf-8")
+        monkeypatch.chdir(src)
+        self.run_cli([str(src), "--output-format", "okf"])
+        self.run_cli([str(src), "--output-format", "okf"])
+        bundles = sorted((src / "output").iterdir())
+        assert len(bundles) == 2
+        for bundle in bundles:
+            concepts = sorted(
+                p.relative_to(bundle).as_posix()
+                for p in bundle.rglob("*")
+                if p.is_file()
+            )
+            assert concepts == ["a.txt.md", "index.md"]
+
+    def test_subdirectory_remote_url_prefix(self, tmp_path):
+        repo = tmp_path / "repo"
+        (repo / "src").mkdir(parents=True)
+        make_git_repo(repo)
+        (repo / "src" / "main.py").write_text("print(1)\n", encoding="utf-8")
+        output_dir = tmp_path / "output"
+        self.run_cli(
+            [
+                str(repo / "src"),
+                "--output-dir",
+                str(output_dir),
+                "--output-format",
+                "okf",
+                "--overwrite",
+            ]
+        )
+        concept = (output_dir / "【Repo】 my-repo_okf" / "main.py.md").read_text(
+            encoding="utf-8"
+        )
+        frontmatter = parse_frontmatter(concept)
+        # title / x-g2m-path はスキャン対象基準、resource はGitルート基準
+        assert frontmatter["title"] == "main.py"
+        assert frontmatter["x-g2m-path"] == "main.py"
+        assert frontmatter["resource"].endswith("/blob/main/src/main.py")
+
+    def test_remote_url_encoding_and_credentials(self, tmp_path):
+        from g2m_export.git_utils import get_file_remote_url, sanitize_remote_url
+
+        assert (
+            sanitize_remote_url("https://user:secret@github.com/user/repo.git")
+            == "https://github.com/user/repo"
+        )
+        assert (
+            sanitize_remote_url("ssh://git@github.com/user/repo.git")
+            == "https://github.com/user/repo"
+        )
+        url = get_file_remote_url(
+            "https://user:secret@github.com/user/repo", "main", "docs/a#b c.md"
+        )
+        assert url == "https://github.com/user/repo/blob/main/docs/a%23b%20c.md"
+        assert "secret" not in url
+
+    def test_written_bytes_use_lf(self, tmp_path):
+        src = tmp_path / "src"
+        src.mkdir()
+        (src / "a.txt").write_text("one\ntwo\n", encoding="utf-8")
+        bundle = tmp_path / "bundle"
+        OkfWriter(generated_at=GENERATED_AT).write(
+            bundle, src, [src / "a.txt"], repo_name="src"
+        )
+        assert b"\r\n" not in (bundle / "a.txt.md").read_bytes()
+        assert b"\r\n" not in (bundle / "index.md").read_bytes()

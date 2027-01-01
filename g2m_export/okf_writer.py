@@ -58,9 +58,29 @@ def concept_relative_path(relative_path: Path) -> Path:
     （例: ``src/main.py`` -> ``src/main.py.md``、``README.md`` ->
     ``README.md.md``）。全ファイルに一律に付けることで対応が一対一になり、
     OKFの予約名 ``index.md`` / ``log.md`` とも衝突しない
-    （``index.md`` -> ``index.md.md``）。
+    （``index.md`` -> ``index.md.md``）。拡張子なしの ``index`` / ``log`` は
+    そのままだと予約名になるため、もう1つ ``.md`` を付ける
+    （``index`` -> ``index.md.md``）。
     """
-    return relative_path.with_name(relative_path.name + ".md")
+    concept_name = relative_path.name + ".md"
+    if concept_name.casefold() in ("index.md", "log.md"):
+        concept_name += ".md"
+    return relative_path.with_name(concept_name)
+
+
+def _remote_relative_path(relative_posix: str, remote_path_prefix: str) -> str:
+    """リモートURL用の相対パスを作る。Gitルート基準の接頭辞があれば付ける。"""
+    prefix = remote_path_prefix.strip("/")
+    return f"{prefix}/{relative_posix}" if prefix else relative_posix
+
+
+def _is_relative_to(path: Path, other: Path) -> bool:
+    """path が other の配下にあるか判定する。"""
+    try:
+        path.relative_to(other)
+    except ValueError:
+        return False
+    return True
 
 
 class OkfWriter:
@@ -102,6 +122,7 @@ class OkfWriter:
         commit: str = "",
         remote_url: str = "",
         is_git_repo: bool = False,
+        remote_path_prefix: str = "",
     ) -> list[Path]:
         """ソースファイル群を OKF v0.3 バンドルとして出力する。
 
@@ -115,10 +136,22 @@ class OkfWriter:
             commit: HEADのコミットハッシュ（取得できた場合のみ）
             remote_url: リモートURL（ファイル単位URLの生成に使用）
             is_git_repo: Gitリポジトリかどうか（x-g2m-repository の要否）
+            remote_path_prefix: Gitルートからスキャン対象までの相対パス。
+                リモートURLの生成にだけ使い、title等はスキャン対象基準のまま
 
         Returns:
             出力されたファイルパスのリスト（index.md が先頭）
         """
+        # 束ルートがスキャン対象自身やその親だと、元の index.md などを
+        # 上書きしてソースを壊すため拒否する
+        bundle_resolved = bundle_dir.resolve()
+        src_resolved = src_dir.resolve()
+        if bundle_resolved == src_resolved or _is_relative_to(
+            src_resolved, bundle_resolved
+        ):
+            raise ValueError(
+                "束ルートにスキャン対象自身やその親ディレクトリは指定できません"
+            )
         self.exported_count = 0
         self.truncated = False
         generated_at = self._generated_at or self._now_rfc3339()
@@ -131,11 +164,19 @@ class OkfWriter:
         )
         total_bytes_written = 0
         entries: list[tuple[Path, Path]] = []  # (概念文書の相対パス, 元の相対パス)
-        seen: dict[str, int] = {}
+        seen: set[str] = set()
+        # 概念文書の配置に必要なディレクトリを先に確保し、概念文書名が
+        # ディレクトリ名と衝突しないようにする（例: 元の foo と foo.md/bar.py）
+        reserved_dirs: set[str] = set()
+        for file_path in files:
+            concept = concept_relative_path(file_path.relative_to(src_dir))
+            for parent in concept.parents:
+                if parent != Path("."):
+                    reserved_dirs.add(parent.as_posix().casefold())
 
         for file_path in sorted(files):
             relative_path = file_path.relative_to(src_dir)
-            concept_path = self._unique_concept_path(relative_path, seen)
+            concept_path = self._unique_concept_path(relative_path, seen, reserved_dirs)
             document = self.format_concept_document(
                 src_dir,
                 file_path,
@@ -146,6 +187,7 @@ class OkfWriter:
                 remote_url=remote_url,
                 is_git_repo=is_git_repo,
                 generated_at=generated_at,
+                remote_path_prefix=remote_path_prefix,
             )
             document_bytes = len(document.encode("utf-8"))
             # 全体制限のチェック（従来形式と同じく、超える見込みで打ち切る。
@@ -182,6 +224,7 @@ class OkfWriter:
         remote_url: str = "",
         is_git_repo: bool = False,
         generated_at: str | None = None,
+        remote_path_prefix: str = "",
     ) -> str:
         """単一ソースファイルの OKF 概念文書（フロントマター＋本文）を生成する。"""
         at = generated_at or self._generated_at or self._now_rfc3339()
@@ -195,8 +238,11 @@ class OkfWriter:
             remote_url=remote_url,
             is_git_repo=is_git_repo,
             generated_at=at,
+            remote_path_prefix=remote_path_prefix,
         )
-        body = self._body(file_path, relative_path, remote_url, branch)
+        body = self._body(
+            file_path, relative_path, remote_url, branch, remote_path_prefix
+        )
         return self._dump_frontmatter(frontmatter) + "\n" + body
 
     def _frontmatter(
@@ -209,10 +255,13 @@ class OkfWriter:
         remote_url: str,
         is_git_repo: bool,
         generated_at: str,
+        remote_path_prefix: str = "",
     ) -> dict[str, Any]:
         """概念文書のフロントマター辞書を構築する。空の任意項目は省略する。"""
         rel_posix = relative_path.as_posix()
-        file_remote_url = get_file_remote_url(remote_url, branch, rel_posix)
+        file_remote_url = get_file_remote_url(
+            remote_url, branch, _remote_relative_path(rel_posix, remote_path_prefix)
+        )
 
         frontmatter: dict[str, Any] = {"type": "Source File", "title": rel_posix}
         if file_remote_url:
@@ -238,12 +287,19 @@ class OkfWriter:
         return frontmatter
 
     def _body(
-        self, file_path: Path, relative_path: Path, remote_url: str, branch: str
+        self,
+        file_path: Path,
+        relative_path: Path,
+        remote_url: str,
+        branch: str,
+        remote_path_prefix: str = "",
     ) -> str:
         """概念文書の本文を生成する。従来形式のファイルセクションに準じる。"""
         rel_posix = relative_path.as_posix()
         lines = [f"# {rel_posix}", ""]
-        file_remote_url = get_file_remote_url(remote_url, branch, rel_posix)
+        file_remote_url = get_file_remote_url(
+            remote_url, branch, _remote_relative_path(rel_posix, remote_path_prefix)
+        )
         if file_remote_url:
             lines.append(f"Source URL: [View on Remote]({file_remote_url})")
             lines.append("")
@@ -285,6 +341,8 @@ class OkfWriter:
                 f"{repo_name} のソースファイル {len(entries)} 件を収録した"
                 " OKF v0.3 バンドル。"
             ),
+            # 生成済みバンドルの判定（再収録防止）にも使うため常時書く
+            "x-g2m-tool": "g2m-export",
         }
         if is_git_repo and repo_name:
             frontmatter["x-g2m-repository"] = repo_name
@@ -309,16 +367,23 @@ class OkfWriter:
         return self._dump_frontmatter(frontmatter) + "\n" + "\n".join(lines) + "\n"
 
     @staticmethod
-    def _unique_concept_path(relative_path: Path, seen: dict[str, int]) -> Path:
-        """概念文書の相対パスを決める。大文字小文字だけ違う衝突にも連番で備える。"""
+    def _unique_concept_path(
+        relative_path: Path, seen: set[str], reserved_dirs: set[str]
+    ) -> Path:
+        """概念文書の相対パスを決める。
+
+        大文字小文字だけ違う衝突、連番候補との衝突、再現するディレクトリ名
+        との衝突を避け、最終的に割り当てたパスをすべて記録する。
+        """
         concept_path = concept_relative_path(relative_path)
-        # 大文字小文字を区別しないファイルシステムでの上書きを避ける
-        key = concept_path.as_posix().casefold()
-        count = seen.get(key, 0) + 1
-        seen[key] = count
-        if count == 1:
-            return concept_path
-        return concept_path.with_name(f"{relative_path.name}-{count}.md")
+        counter = 1
+        while True:
+            key = concept_path.as_posix().casefold()
+            if key not in seen and key not in reserved_dirs:
+                seen.add(key)
+                return concept_path
+            counter += 1
+            concept_path = concept_path.with_name(f"{relative_path.name}-{counter}.md")
 
     @staticmethod
     def _dump_frontmatter(frontmatter: dict[str, Any]) -> str:
@@ -357,7 +422,9 @@ class OkfWriter:
         """コンテンツをファイルに書き出す。失敗時はエラー終了する。"""
         try:
             file_path.parent.mkdir(parents=True, exist_ok=True)
-            file_path.write_text(content, encoding="utf-8")
+            # 改行変換（WindowsのCRLF化）で実サイズが判定とずれないよう
+            # UTF-8バイト列のまま書き出す
+            file_path.write_bytes(content.encode("utf-8"))
         except OSError as e:
             print(
                 "ファイルの書き出しに失敗しました（現象）。"

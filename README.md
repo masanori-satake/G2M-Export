@@ -122,7 +122,8 @@ output/
 フロントマターには `type: Source File`、`title`（相対パス）、`resource`（元ファイルのリモートWeb URL、
 取得できない場合は省略）、`sources`、`generated` と、`x-g2m-repository` / `x-g2m-branch` /
 `x-g2m-commit` / `x-g2m-path` などの拡張キーを書きます。
-対象ファイルの範囲（除外・バイナリ判定）は従来形式と同じです。
+対象ファイルの範囲（除外・バイナリ判定）は従来形式と同じで、出力先がスキャン対象の配下にあっても
+生成済みバンドルは再収録されません。束ルートにスキャン対象自身やその親は指定できません。
 `--max-mb` は概念文書を分割しないため適用せず、`--stop-threshold-mb` は累計上限として適用します。
 項目ごとの対応は [docs/okf-mapping.md](docs/okf-mapping.md) を参照してください。
 

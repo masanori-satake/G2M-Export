@@ -1,5 +1,6 @@
 import re
 from pathlib import Path
+from urllib.parse import quote, urlsplit, urlunsplit
 
 
 def get_git_root(start_path: Path) -> Path:
@@ -106,13 +107,25 @@ def _is_commit_hash(value: str) -> bool:
 
 
 def sanitize_remote_url(url: str) -> str:
-    """SSH形式のURLをHTTPS形式に変換し、.gitサフィックスを削除する。"""
+    """SSH形式のURLをHTTPS形式に変換し、.gitサフィックスを削除する。
+
+    HTTPS URLに埋め込まれた認証情報（ユーザー情報）は、出力に残らないよう
+    除去する。ホスト名とHTTP(S)のポート番号は維持する。
+    """
     if not url:
         return ""
 
     # SSH: git@github.com:user/repo.git -> https://github.com/user/repo
     if url.startswith("git@"):
         url = url.replace(":", "/").replace("git@", "https://")
+
+    parts = urlsplit(url)
+    if parts.scheme in ("http", "https", "ssh", "git") and parts.hostname:
+        host = parts.hostname
+        # SSH/git のポートはHTTPSのポートとは限らないため引き継がない
+        if parts.scheme in ("http", "https") and parts.port:
+            host = f"{host}:{parts.port}"
+        url = urlunsplit(("https", host, parts.path, "", ""))
 
     url = url.removesuffix(".git")
 
@@ -125,15 +138,18 @@ def get_file_remote_url(remote_url: str, branch: str, relative_path: str) -> str
         return ""
 
     base_url = sanitize_remote_url(remote_url)
+    # 空白や # などを含むブランチ名・パスでもリンクが壊れないようエンコードする
+    quoted_branch = quote(branch, safe="/")
+    quoted_path = quote(relative_path, safe="/")
 
     # プロバイダーごとのパス形式の違いを吸収する
     if "github.com" in base_url or "gitlab.com" in base_url:
-        return f"{base_url}/blob/{branch}/{relative_path}"
+        return f"{base_url}/blob/{quoted_branch}/{quoted_path}"
     elif "bitbucket.org" in base_url:
-        return f"{base_url}/src/{branch}/{relative_path}"
+        return f"{base_url}/src/{quoted_branch}/{quoted_path}"
     else:
         # 未知のプロバイダーについては、GitHubに多い blob 形式をデフォルトとする
-        return f"{base_url}/blob/{branch}/{relative_path}"
+        return f"{base_url}/blob/{quoted_branch}/{quoted_path}"
 
 
 def parse_repo_info(url: str):
