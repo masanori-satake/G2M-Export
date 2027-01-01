@@ -589,9 +589,7 @@ class TestHeyDeerFindings:
         monkeypatch.chdir(src)
         self.run_cli([str(src), "--output-format", "okf", "--overwrite"])
         bundle = src / "output" / "【Dir】 src_okf"
-        concept = (
-            bundle / "output" / "【Dir】 src_okf_260101_000000" / "note.txt.md"
-        )
+        concept = bundle / "output" / "【Dir】 src_okf_260101_000000" / "note.txt.md"
         assert concept.is_file()
         assert "keep me" in concept.read_text(encoding="utf-8")
 
@@ -634,9 +632,7 @@ class TestHeyDeerFindings:
         from g2m_export.git_utils import sanitize_remote_url
 
         assert (
-            sanitize_remote_url(
-                "https://user:secret@[2001:db8::1]:8080/team/repo.git"
-            )
+            sanitize_remote_url("https://user:secret@[2001:db8::1]:8080/team/repo.git")
             == "https://[2001:db8::1]:8080/team/repo"
         )
 
