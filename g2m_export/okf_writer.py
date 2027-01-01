@@ -166,13 +166,16 @@ class OkfWriter:
         # 概念文書より先に index.md（生成マーカー）を書く。途中で中断しても
         # 生成済みバンドルとして判定でき、再実行時に概念文書がソースとして
         # 再収録されたり、上書き再出力が拒否されたりしない。リンク一覧は
-        # 全件処理後に最終版で上書きする
-        self._write_text(
-            bundle_dir / "index.md",
-            self._index_document(
-                repo_name, [], project_key, branch, commit, is_git_repo
-            ),
-        )
+        # 全件処理後に最終版で上書きする。既に生成済み索引がある場合は
+        # それ自体がマーカーになるため、上書き更新の中断で前回の索引を
+        # 失わないよう最終版ができるまで保持する
+        if not self._has_generated_index(bundle_dir):
+            self._write_text(
+                bundle_dir / "index.md",
+                self._index_document(
+                    repo_name, [], project_key, branch, commit, is_git_repo
+                ),
+            )
 
         stop_bytes = (
             self._stop_threshold_mb * 1024 * 1024
@@ -401,6 +404,21 @@ class OkfWriter:
                 return concept_path
             counter += 1
             concept_path = concept_path.with_name(f"{relative_path.name}-{counter}.md")
+
+    @staticmethod
+    def _has_generated_index(bundle_dir: Path) -> bool:
+        """束ルートに生成済みバンドルの index.md（マーカー）があるか判定する。"""
+        index_path = bundle_dir / "index.md"
+        if not index_path.is_file():
+            return False
+        try:
+            head = index_path.read_text(encoding="utf-8", errors="ignore")[:4096]
+        except OSError:
+            return False
+        if not head.startswith("---\n"):
+            return False
+        frontmatter = head[4:].split("\n---", 1)[0]
+        return "okf_version:" in frontmatter and "x-g2m-" in frontmatter
 
     @staticmethod
     def _dump_frontmatter(frontmatter: dict[str, Any]) -> str:

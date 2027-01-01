@@ -695,3 +695,28 @@ class TestHeyDeerFindings:
             if p.is_file()
         )
         assert concepts == ["a.txt.md", "index.md"]
+
+    def test_overwrite_interrupt_keeps_previous_index(self, tmp_path):
+        # 上書き更新が中断しても前回の索引リンクを失わない
+        src = tmp_path / "src"
+        src.mkdir()
+        (src / "a.txt").write_text("hello\n", encoding="utf-8")
+        bundle = tmp_path / "bundle"
+        writer = OkfWriter(generated_at=GENERATED_AT)
+        writer.write(bundle, src, [src / "a.txt"], repo_name="src")
+        previous_index = (bundle / "index.md").read_text(encoding="utf-8")
+        assert "a.txt.md" in previous_index
+
+        original_write = OkfWriter._write_text
+
+        def fail_on_concept(path, content):
+            if path.name == "a.txt.md":
+                raise SystemExit(1)
+            return original_write(path, content)
+
+        with (
+            patch.object(OkfWriter, "_write_text", staticmethod(fail_on_concept)),
+            pytest.raises(SystemExit),
+        ):
+            writer.write(bundle, src, [src / "a.txt"], repo_name="src")
+        assert (bundle / "index.md").read_text(encoding="utf-8") == previous_index
